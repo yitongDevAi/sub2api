@@ -654,7 +654,7 @@ import Icon from '@/components/icons/Icon.vue'
 
 const GITHUB_REPO = 'yitongDevAi/sub2api'
 // Docker Hub image published by CI (tags carry no "v" prefix, e.g. weishaw/sub2api:0.1.146)
-const DOCKER_IMAGE = 'ghcr.io/yitongdevai/sub2api'
+const DOCKER_IMAGE = 'ghcr.io/yitongdevai/sub2api-custom'
 
 const { t } = useI18n()
 
