@@ -510,6 +510,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	service.MarkOpenAIRequestBodyJSONValidated(c)
 
+	// Base64 直传的视频先转成网关暂存文件引用，后续审核、哈希与转发都不再携带整段 Base64。
+	if stagedBody, releaseInline, handled := h.stageInlineResponsesVideo(c, apiKey, subject, body, legacyCompact || nativeV2); handled {
+		return
+	} else if releaseInline != nil {
+		defer releaseInline()
+		body = stagedBody
+		sessionHashBody = stagedBody
+	}
+
 	// 单次只读扫描顶层校验与路由字段，避免对大请求体重复调用 gjson.GetBytes。
 	ingressFields := parseOpenAIResponsesIngressFields(body)
 	if !ingressFields.ModelValid {

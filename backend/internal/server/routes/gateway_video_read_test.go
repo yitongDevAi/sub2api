@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,27 @@ import (
 )
 
 const routeVideoFrameBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+// routeVideoAudioBase64 is 0.1 s of non-silent mono 24 kHz PCM16 WAV.
+func routeVideoAudioBase64() string {
+	const dataBytes = 4800
+	le := binary.LittleEndian
+	wav := make([]byte, 0, 44+dataBytes)
+	wav = append(wav, "RIFF"...)
+	wav = le.AppendUint32(wav, 36+dataBytes)
+	wav = append(wav, "WAVEfmt "...)
+	wav = le.AppendUint32(wav, 16)
+	wav = le.AppendUint16(wav, 1)
+	wav = le.AppendUint16(wav, 1)
+	wav = le.AppendUint32(wav, 24000)
+	wav = le.AppendUint32(wav, 48000)
+	wav = le.AppendUint16(wav, 2)
+	wav = le.AppendUint16(wav, 16)
+	wav = append(wav, "data"...)
+	wav = le.AppendUint32(wav, dataBytes)
+	wav = append(wav, bytes.Repeat([]byte{0x10, 0x01}, dataBytes/2)...)
+	return base64.StdEncoding.EncodeToString(wav)
+}
 
 func routeTestMP4Bytes() []byte {
 	box := func(typ string, parts ...[]byte) []byte {
@@ -597,6 +619,7 @@ func (u *videoRouteUpstream) defaultVideoOrResponsesReply(accountID int64, req *
 					"content": []map[string]any{
 						{"type": "text", "text": "Frame at 0.00s:"},
 						{"type": "image", "mimeType": "image/png", "data": routeVideoFrameBase64},
+						{"type": "audio", "mimeType": "audio/wav", "data": routeVideoAudioBase64()},
 					},
 				},
 			})
@@ -2332,4 +2355,76 @@ func TestGatewayVideoReadDynamicPlanProbeFailoverAndFutureSupport(t *testing.T) 
 		require.Equal(t, http.StatusOK, w.Code, "%s", w.Body.String())
 		require.Equal(t, "Video verified on account 9699", gjson.GetBytes(w.Body.Bytes(), "output.1.content.0.text").String())
 	})
+}
+
+func postVideoResponses(h *videoRouteHarness, key, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	h.router.ServeHTTP(w, req)
+	return w
+}
+
+func inlineVideoRequest(dataURL string) string {
+	return `{"model":"gpt-5.4","stream":false,"store":false,"input":[{"role":"user","content":[` +
+		`{"type":"input_video","video_url":"` + dataURL + `"},{"type":"input_text","text":"Verify frames."}]}]}`
+}
+
+func TestGatewayInlineBase64VideoReadsFramesAndAudio(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString(routeTestMP4Bytes())
+	inline := inlineVideoRequest("data:video/mp4;base64," + encoded)
+
+	for _, audio := range []bool{true, false} {
+		t.Run(fmt.Sprintf("audio=%t", audio), func(t *testing.T) {
+			account := newOAuthVideoTestAccount(101, 1, nil)
+			wantModalities := `["frames","audio"]`
+			if !audio {
+				account.Extra = map[string]any{service.CodexVideoReadAudioExtraKey: false}
+				wantModalities = `["frames"]`
+			}
+			h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{account})
+			w := postVideoResponses(h, "sk-video-alice", inline)
+			require.Equal(t, http.StatusOK, w.Code, "%s", w.Body.String())
+			require.Equal(t, "Video verified on account 101", gjson.GetBytes(w.Body.Bytes(), "output.1.content.0.text").String())
+			require.JSONEq(t, wantModalities, gjson.GetBytes(w.Body.Bytes(), "output.0.modalities").Raw)
+
+			uploaded, sentAudio := false, false
+			for _, call := range h.upstream.snapshot() {
+				if bytes.Equal(call.body, routeTestMP4Bytes()) {
+					uploaded = true
+				}
+				if gjson.GetBytes(call.body, "method").String() == "tools/call" {
+					require.JSONEq(t, wantModalities, gjson.GetBytes(call.body, "params.arguments.modalities").Raw)
+				}
+				require.NotContains(t, string(call.body), encoded, "inline Base64 must not be forwarded")
+				if bytes.Contains(call.body, []byte(`"input_audio"`)) && bytes.Contains(call.body, []byte("data:audio/wav;base64,"+routeVideoAudioBase64())) {
+					sentAudio = true
+				}
+			}
+			require.True(t, uploaded, "decoded MP4 bytes must be uploaded upstream")
+			require.Equal(t, audio, sentAudio)
+			require.Zero(t, h.openAIGateway.VideoStore().Files(), "staged inline video must be removed after the request")
+		})
+	}
+}
+
+func TestGatewayInlineBase64VideoRejectionsAndDisabledBridge(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString(routeTestMP4Bytes())
+	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{newOAuthVideoTestAccount(101, 1, nil)})
+	for name, dataURL := range map[string]string{
+		"not Base64": "data:video/mp4;base64,@@@@",
+		"not MP4":    "data:video/mp4;base64,aGVsbG8gd29ybGQ=",
+		"wrong type": "data:image/png;base64," + encoded,
+	} {
+		w := postVideoResponses(h, "sk-video-alice", inlineVideoRequest(dataURL))
+		require.Equal(t, http.StatusBadRequest, w.Code, "%s: %s", name, w.Body.String())
+	}
+	require.Empty(t, h.upstream.snapshot())
+	require.Zero(t, h.openAIGateway.VideoStore().Files())
+
+	// With the bridge off the request keeps its original routing.
+	off := newVideoRouteHarness(t, false, service.PlatformOpenAI, []service.Account{newOAuthVideoTestAccount(101, 1, nil)})
+	postVideoResponses(off, "sk-video-alice", inlineVideoRequest("data:video/mp4;base64,"+encoded))
+	require.Zero(t, off.openAIGateway.VideoStore().Files())
 }

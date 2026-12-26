@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -88,6 +89,36 @@ func (h *OpenAIGatewayHandler) DeleteVideoFile(c *gin.Context) {
 		return
 	}
 	store.Delete(c, owner, ok)
+}
+
+// stageInlineResponsesVideo decodes a Base64 input_video part of a root
+// /v1/responses request into the caller's temporary file store and returns the
+// equivalent file-reference request. The body is untouched (nil release) when
+// there is no inline video or the bridge is disabled for apiKey.
+func (h *OpenAIGatewayHandler) stageInlineResponsesVideo(
+	c *gin.Context,
+	apiKey *service.APIKey,
+	subject middleware2.AuthSubject,
+	body []byte,
+	compact bool,
+) (staged []byte, release func(), handled bool) {
+	if h == nil || h.gatewayService == nil || compact || !isBareOpenAIResponsesPath(c) || !openaivideo.HasInlineVideo(body) {
+		return nil, nil, false
+	}
+	if !h.gatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(c.Request.Context(), apiKey) {
+		return nil, nil, false
+	}
+	owner, ownerOK := videoCallerOwner(subject, apiKey)
+	staged, release, err := h.gatewayService.VideoStore().StageInlineVideo(owner, ownerOK, body)
+	if err != nil {
+		status, errType := http.StatusInternalServerError, "api_error"
+		if inlineErr, ok := errors.AsType[openaivideo.InlineVideoError](err); ok {
+			status, errType = inlineErr.Status, inlineErr.Type
+		}
+		h.errorResponse(c, status, errType, err.Error())
+		return nil, nil, true
+	}
+	return staged, release, false
 }
 
 func (h *OpenAIGatewayHandler) prepareResponsesVideoRead(

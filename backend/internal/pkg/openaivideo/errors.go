@@ -87,6 +87,10 @@ var ErrIdleTimeout = errors.New("openaivideo: upstream stream idle timeout")
 // follow-up window probes past the end of the clip).
 var ErrNoVideoFrames = errors.New("openaivideo: video_view returned no frames")
 
+// errVideoViewFailed reports a tool-level failure (`isError: true`), as opposed
+// to a transport or protocol failure.
+var errVideoViewFailed = errors.New("openaivideo: video_view failed")
+
 // ErrVideoToolUnsupported reports that the upstream OAuth account's MCP runtime
 // does not expose the hosted video_understanding.video_view tool (for example,
 // on plans or workspaces where OpenAI has not enabled video_understanding).

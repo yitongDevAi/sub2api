@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -227,6 +228,8 @@ func (r Remote) Upload(ctx context.Context, data []byte, model string) (string, 
 
 // View returns up to 12 frames of ref between start and end as image data URLs, in order.
 // end <= 0 lets the server choose the window end; fps <= 0 uses the server default.
+// WithAudio requires a bounded window and appends one WAV data URL after the
+// frames. A missing, silent or unusable soundtrack yields the frames alone.
 func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) ([]string, error) {
 	if err := r.checkReady(); err != nil {
 		return nil, err
@@ -261,7 +264,18 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 	if err := setAll(args, "resolution", viewResolution); err != nil {
 		return nil, err
 	}
-	if err := args.SetRaw("modalities", `["frames"]`); err != nil {
+	modalities := `["frames"]`
+	audioLimit := audioBudget(ctx)
+	if audioEnabled(ctx) {
+		if err := checkAudioWindow(start, end); err != nil {
+			return nil, err
+		}
+		if audioLimit <= 0 {
+			return nil, errAudioBudget
+		}
+		modalities = `["frames","audio"]`
+	}
+	if err := args.SetRaw("modalities", modalities); err != nil {
 		return nil, err
 	}
 
@@ -285,7 +299,7 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 
 	session := &mcpSession{
 		remote:         r,
-		toolReadLimit:  int64(frameBudget) + mcpEnvelopeOverheadBytes,
+		toolReadLimit:  int64(frameBudget+audioLimit) + mcpEnvelopeOverheadBytes,
 		workingLease:   WorkingLeaseFromContext(ctx),
 		headerTimeout:  r.effectiveHeaderTimeout(),
 		idleReadTimout: r.effectiveIdleReadTimeout(),
@@ -301,9 +315,23 @@ func (r Remote) View(ctx context.Context, ref string, start, end, fps float64) (
 	if err != nil {
 		return nil, err
 	}
-	frames, _, err := framesFromResult(result, frameBudget, session.workingLease)
+	frames, retained, err := framesFromResult(result, frameBudget, session.workingLease)
 	if err != nil {
 		return nil, err
+	}
+	if audioLimit > 0 {
+		clip, errAudio := audioBlock(ojson.GetBytesNoCopy(result, "content"), audioLimit, end-start, session.workingLease)
+		if memErr, ok := errors.AsType[MemoryLimitError](errAudio); ok {
+			session.workingLease.ReleaseFrameBytes(int64(retained))
+			return nil, memErr
+		}
+		if errAudio != nil {
+			// Frames stay useful without sound. Run tells the model that no audio
+			// was supplied, so it cannot mistake this for a silent success.
+			slog.Info("openai video_read returned no usable audio", "reason", errAudio.Error())
+			return frames, nil
+		}
+		frames = append(frames, clip)
 	}
 	return frames, nil
 }
@@ -1219,7 +1247,7 @@ func framesFromResult(result []byte, maxFrameBytes int, lease *WorkingLease) ([]
 	}
 	if isError {
 		refundOnErr()
-		return nil, 0, fmt.Errorf("openaivideo: video_view failed: %s", truncate(text))
+		return nil, 0, fmt.Errorf("%w: %s", errVideoViewFailed, truncate(text))
 	}
 	if len(frames) == 0 {
 		refundOnErr()

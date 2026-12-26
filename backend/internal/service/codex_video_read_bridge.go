@@ -34,6 +34,9 @@ const (
 	// CodexVideoReadBridgeExtraKey.
 	CodexVideoReadBridgeLegacyExtraKey = "codex_video_read_bridge_enabled"
 	featureKeyCodexVideoReadBridge     = CodexVideoReadBridgeExtraKey
+	// CodexVideoReadAudioExtraKey opts one direct OAuth account out of reading
+	// the video's own soundtrack when set to false. Audio is on by default.
+	CodexVideoReadAudioExtraKey   = "codex_video_read_audio"
 	openAIVideoGroupOptInCacheTTL      = 5 * time.Second
 	openAIVideoGroupOptInCacheMaxSize  = 1024
 	openAIVideoToolPositiveCacheTTL    = 30 * time.Minute
@@ -466,6 +469,16 @@ func (a *Account) CodexVideoReadBridgeOverride() *bool {
 	}
 	openaiConfig, _ := a.Extra[PlatformOpenAI].(map[string]any)
 	return boolOverrideFromMap(openaiConfig, featureKeyCodexVideoReadBridge, CodexVideoReadBridgeLegacyExtraKey)
+}
+
+// CodexVideoReadAudioEnabled reports whether server-side video_read sends the
+// video's own soundtrack to the model along with the frames.
+func (a *Account) CodexVideoReadAudioEnabled() bool {
+	if a == nil {
+		return false
+	}
+	enabled, set := a.Extra[CodexVideoReadAudioExtraKey].(bool)
+	return !set || enabled
 }
 
 // VideoStore returns the in-memory MP4 staging store for server-side video_read.
@@ -985,6 +998,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		turnUsages = append(turnUsages, tu)
 	}
 
+	ctx = openaivideo.WithAudio(ctx, account.CodexVideoReadAudioEnabled())
 	finalPayload, runErr := openaivideo.Run(ctx, body, remote, func(turnBody []byte, videoTurn *openaivideo.Turn) ([]byte, error) {
 		if workingLease != nil {
 			_ = workingLease.SetInferResponseBytes(0)
