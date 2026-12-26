@@ -296,7 +296,7 @@ func (t *Turn) Prepare(ctx context.Context, finalPayload []byte) error {
 				field = "audio_url"
 			}
 			if item.Get("role").String() != "user" || len(remaining) == 0 || part.Get(field).String() != remaining[0] ||
-				strings.HasPrefix(remaining[0], audioURLPrefix) != (kind == "input_audio") {
+				strings.HasPrefix(remaining[0], audioURLPrefix) != (kind == "input_audio") || part.Get("file_id").Exists() {
 				return TurnError{reason: "video frames or audio changed in the final payload"}
 			}
 			remaining = remaining[1:]

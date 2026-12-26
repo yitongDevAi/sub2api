@@ -36,7 +36,7 @@ const (
 	featureKeyCodexVideoReadBridge     = CodexVideoReadBridgeExtraKey
 	// CodexVideoReadAudioExtraKey opts one direct OAuth account out of reading
 	// the video's own soundtrack when set to false. Audio is on by default.
-	CodexVideoReadAudioExtraKey   = "codex_video_read_audio"
+	CodexVideoReadAudioExtraKey        = "codex_video_read_audio"
 	openAIVideoGroupOptInCacheTTL      = 5 * time.Second
 	openAIVideoGroupOptInCacheMaxSize  = 1024
 	openAIVideoToolPositiveCacheTTL    = 30 * time.Minute
