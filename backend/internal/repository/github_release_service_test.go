@@ -106,9 +106,76 @@ func TestGitHubReleaseClientRedirectAuthorization(t *testing.T) {
 	}
 }
 
+func TestGitHubReleaseClientDownloadsPrivateReleaseAssets(t *testing.T) {
+	const releasePath = "/repos/test/repo/releases/tags/v1"
+	const assetPath = "/repos/test/repo/releases/assets/"
+
+	var storageAuth []string
+	transport := githubReleaseRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		reply := func(status int, body string) *http.Response {
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}
+		}
+		if req.URL.Host == "release-assets.githubusercontent.com" {
+			storageAuth = append(storageAuth, req.Header.Get("Authorization"))
+			return reply(http.StatusOK, "content of "+req.URL.Path), nil
+		}
+		if req.URL.Host != "api.github.com" || req.Header.Get("Authorization") != "Bearer update-secret" {
+			return reply(http.StatusNotFound, ""), nil
+		}
+		if req.URL.Path == releasePath {
+			return reply(http.StatusOK, `{"assets":[{"id":7,"name":"app.tar.gz"},{"id":8,"name":"checksums.txt"}]}`), nil
+		}
+		if strings.HasPrefix(req.URL.Path, assetPath) && req.Header.Get("Accept") == "application/octet-stream" {
+			resp := reply(http.StatusFound, "")
+			resp.Header.Set("Location", "https://release-assets.githubusercontent.com/"+strings.TrimPrefix(req.URL.Path, assetPath))
+			return resp, nil
+		}
+		return reply(http.StatusNotFound, ""), nil
+	})
+
+	client, ok := NewGitHubReleaseClient("", false).(*githubReleaseClient)
+	require.True(t, ok)
+	client.updateGitHubToken = "update-secret"
+	client.httpClient.Transport = transport
+	client.downloadHTTPClient.Transport = transport
+
+	const base = "https://github.com/test/repo/releases/download/v1/"
+	dest := filepath.Join(t.TempDir(), "asset")
+	require.NoError(t, client.DownloadFile(context.Background(), base+"app.tar.gz", dest, 100))
+	got, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	require.Equal(t, "content of /7", string(got))
+
+	sums, err := client.FetchChecksumFile(context.Background(), base+"checksums.txt")
+	require.NoError(t, err)
+	require.Equal(t, "content of /8", string(sums))
+	require.Equal(t, []string{"", ""}, storageAuth)
+
+	require.ErrorContains(t, client.DownloadFile(context.Background(), base+"missing.tar.gz", dest, 100), "no asset named")
+
+	client.updateGitHubToken = ""
+	require.ErrorContains(t, client.DownloadFile(context.Background(), base+"app.tar.gz", dest, 100), "404")
+}
+
+func TestParseReleaseAssetURL(t *testing.T) {
+	repo, tag, asset, ok := parseReleaseAssetURL("https://github.com/test/repo/releases/download/v1/app.tar.gz")
+	require.True(t, ok)
+	require.Equal(t, []string{"test/repo", "v1", "app.tar.gz"}, []string{repo, tag, asset})
+
+	for _, raw := range []string{
+		"http://github.com/test/repo/releases/download/v1/app.tar.gz",
+		"https://user@github.com/test/repo/releases/download/v1/app.tar.gz",
+		"https://example.com/test/repo/releases/download/v1/app.tar.gz",
+		"https://github.com/test/repo/releases/download/../app.tar.gz",
+		"https://github.com/test/repo/releases/v1",
+	} {
+		_, _, _, ok := parseReleaseAssetURL(raw)
+		require.False(t, ok, raw)
+	}
+}
+
 func TestGitHubReleaseClientDoesNotAuthorizeDownloads(t *testing.T) {
 	client := newTestGitHubReleaseClient()
-	client.updateGitHubToken = "update-secret"
 
 	var headers []http.Header
 	transport := githubReleaseRoundTripFunc(func(req *http.Request) (*http.Response, error) {

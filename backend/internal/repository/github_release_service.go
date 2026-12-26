@@ -61,6 +61,7 @@ func NewGitHubReleaseClient(proxyURL string, allowDirectOnProxyError bool) servi
 		downloadClient = &http.Client{Timeout: 10 * time.Minute}
 	}
 	downloadClient = cloneHTTPClient(downloadClient)
+	downloadClient.CheckRedirect = githubAPICheckRedirect(downloadClient.CheckRedirect)
 
 	return &githubReleaseClient{
 		httpClient:         apiClient,
@@ -102,6 +103,70 @@ func (c *githubReleaseClient) newAPIRequest(ctx context.Context, url string) (*h
 		req.Header.Set("Authorization", "Bearer "+c.updateGitHubToken)
 	}
 	return req, nil
+}
+
+// parseReleaseAssetURL splits https://github.com/{owner}/{repo}/releases/download/{tag}/{asset}.
+func parseReleaseAssetURL(rawURL string) (repo, tag, asset string, ok bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || !strings.EqualFold(u.Host, "github.com") {
+		return "", "", "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	if len(parts) != 6 || parts[2] != "releases" || parts[3] != "download" {
+		return "", "", "", false
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", "", "", false
+		}
+	}
+	return parts[0] + "/" + parts[1], parts[4], parts[5], true
+}
+
+// newDownloadRequest builds the request for a release file. Browser download URLs of a
+// private repository reject tokens, so with UPDATE_GITHUB_TOKEN set the file is requested
+// through the release asset API instead. The token is only ever sent to api.github.com;
+// githubAPICheckRedirect drops it when GitHub redirects to its storage host.
+func (c *githubReleaseClient) newDownloadRequest(ctx context.Context, rawURL string) (*http.Request, error) {
+	repo, tag, name, ok := parseReleaseAssetURL(rawURL)
+	if c.updateGitHubToken == "" || !ok {
+		return http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	}
+
+	req, err := c.newAPIRequest(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, url.PathEscape(tag)))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
+	}
+
+	var release struct {
+		Assets []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return nil, err
+	}
+	for _, asset := range release.Assets {
+		if asset.Name != name {
+			continue
+		}
+		assetReq, err := c.newAPIRequest(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases/assets/%d", repo, asset.ID))
+		if err != nil {
+			return nil, err
+		}
+		assetReq.Header.Set("Accept", "application/octet-stream")
+		return assetReq, nil
+	}
+	return nil, fmt.Errorf("release %s has no asset named %s", tag, name)
 }
 
 func (c *githubReleaseClientError) FetchLatestRelease(ctx context.Context, repo string) (*service.GitHubRelease, error) {
@@ -179,7 +244,7 @@ func (c *githubReleaseClient) FetchRecentReleases(ctx context.Context, repo stri
 }
 
 func (c *githubReleaseClient) DownloadFile(ctx context.Context, url, dest string, maxSize int64) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := c.newDownloadRequest(ctx, url)
 	if err != nil {
 		return err
 	}
@@ -227,7 +292,7 @@ func (c *githubReleaseClient) DownloadFile(ctx context.Context, url, dest string
 }
 
 func (c *githubReleaseClient) FetchChecksumFile(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := c.newDownloadRequest(ctx, url)
 	if err != nil {
 		return nil, err
 	}
