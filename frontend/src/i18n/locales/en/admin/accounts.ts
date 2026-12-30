@@ -775,6 +775,8 @@ export default {
         codexImageToolBadgeEnabled: 'Hosted bridge on',
         codexImageToolBadgeDisabled: 'No hosted injection',
         codexImageToolBadgeBlock: 'Client image tools stripped',
+        codexVideoReadAudio: 'Read video audio on demand',
+        codexVideoReadAudioDesc: 'Requires video bridging. The model can request up to 30 seconds of audio per window. This may increase usage. Frame moderation does not cover audio.',
         codexVideoReadBridge: 'Codex video_read bridge',
         codexVideoReadBridgeDesc:
           'Controls in-memory MP4 staging (/v1/files) and server-side video_read bridging on non-streaming /v1/responses requests for direct OpenAI OAuth accounts. Account policy takes precedence over channel and global settings.',

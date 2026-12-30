@@ -317,6 +317,9 @@ func (r *videoRouteAccountRepo) ListModelAvailabilityCandidates(_ context.Contex
 }
 
 func (r *videoRouteAccountRepo) SetError(context.Context, int64, string) error { return nil }
+func (r *videoRouteAccountRepo) UpdateExtra(context.Context, int64, map[string]any) error {
+	return nil
+}
 func (r *videoRouteAccountRepo) SetRateLimited(context.Context, int64, time.Time) error {
 	return nil
 }
@@ -638,14 +641,18 @@ func (u *videoRouteUpstream) defaultVideoOrResponsesReply(accountID int64, req *
 				break
 			}
 		}
-		isHostedVideo := hasVideoTool && strings.Contains(string(body), "Verify frames.")
+		isHostedVideo := hasVideoTool && gjson.GetBytes(body, "tools.0.strict").Bool()
 		if isHostedVideo {
 			u.mu.Lock()
 			u.codexTurns[accountID]++
 			u.mu.Unlock()
 			if !bytes.Contains(body, []byte("function_call_output")) {
+				audioArg := ""
+				if gjson.GetBytes(body, "tools.0.parameters.properties.include_audio.type").String() == "boolean" {
+					audioArg = `,\"include_audio\":true`
+				}
 				sse := "event: response.completed\n" +
-					`data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}` + "\n\n"
+					`data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1` + audioArg + `}"}],"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}` + "\n\n"
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -2379,8 +2386,9 @@ func TestGatewayInlineBase64VideoReadsFramesAndAudio(t *testing.T) {
 		t.Run(fmt.Sprintf("audio=%t", audio), func(t *testing.T) {
 			account := newOAuthVideoTestAccount(101, 1, nil)
 			wantModalities := `["frames","audio"]`
-			if !audio {
-				account.Extra = map[string]any{service.CodexVideoReadAudioExtraKey: false}
+			if audio {
+				account.Extra = map[string]any{service.CodexVideoReadAudioExtraKey: true}
+			} else {
 				wantModalities = `["frames"]`
 			}
 			h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{account})

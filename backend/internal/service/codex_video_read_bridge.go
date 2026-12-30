@@ -34,8 +34,7 @@ const (
 	// CodexVideoReadBridgeExtraKey.
 	CodexVideoReadBridgeLegacyExtraKey = "codex_video_read_bridge_enabled"
 	featureKeyCodexVideoReadBridge     = CodexVideoReadBridgeExtraKey
-	// CodexVideoReadAudioExtraKey opts one direct OAuth account out of reading
-	// the video's own soundtrack when set to false. Audio is on by default.
+	// CodexVideoReadAudioExtraKey enables per-window audio selection for direct OAuth.
 	CodexVideoReadAudioExtraKey        = "codex_video_read_audio"
 	openAIVideoGroupOptInCacheTTL      = 5 * time.Second
 	openAIVideoGroupOptInCacheMaxSize  = 1024
@@ -474,11 +473,11 @@ func (a *Account) CodexVideoReadBridgeOverride() *bool {
 // CodexVideoReadAudioEnabled reports whether server-side video_read sends the
 // video's own soundtrack to the model along with the frames.
 func (a *Account) CodexVideoReadAudioEnabled() bool {
-	if a == nil {
+	if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeOAuth {
 		return false
 	}
-	enabled, set := a.Extra[CodexVideoReadAudioExtraKey].(bool)
-	return !set || enabled
+	enabled, _ := a.Extra[CodexVideoReadAudioExtraKey].(bool)
+	return enabled
 }
 
 // VideoStore returns the in-memory MP4 staging store for server-side video_read.

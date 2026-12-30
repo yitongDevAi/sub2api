@@ -257,7 +257,7 @@ const (
 	// single server-side video_read request (up to 4 video_read calls + 1 final answer).
 	MaxInferenceTurns = 5
 
-	readerToolDefinition = `[{"type":"function","name":"video_read","description":"Inspect the attached video in seconds [start,end), frames only. Start at 0. At most 12 frames per call, 4 calls total. Choose fps for the window. Shorter results may indicate the end.","strict":true,"parameters":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"},"fps":{"type":"number"}},"required":["start","end","fps"],"additionalProperties":false}}]`
+	readerToolDefinition = `[{"type":"function","name":"video_read","description":"Inspect the attached video in seconds [start,end), frames only. Start at the requested timestamp, otherwise at 0. At most 12 frames per call, 4 calls total. Choose fps for the window. Shorter results may indicate the end.","strict":true,"parameters":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"},"fps":{"type":"number"}},"required":["start","end","fps"],"additionalProperties":false}}]`
 )
 
 // Turn binds the upstream video upload and all extracted frames to one sequence
@@ -325,7 +325,15 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 	withAudio := audioEnabled(ctx)
 	tool := readerToolDefinition
 	if withAudio {
-		tool = strings.Replace(tool, "frames only.", "frames plus the original audio. Audio is only returned for windows of at most 30 seconds.", 1)
+		schema := ojson.NewDocString(readerToolDefinition)
+		if err := setAll(schema,
+			"0.description", "Inspect the attached video in seconds [start,end). Start at the requested timestamp, otherwise at 0. Choose fps for at most 12 frames per read, 4 reads total. Set include_audio=true for speech or sound questions, in windows up to 30 seconds. Set false for visual-only questions. Never infer sounds from images.",
+			"0.parameters.properties.include_audio.type", "boolean",
+			"0.parameters.required.-1", "include_audio",
+		); err != nil {
+			return nil, err
+		}
+		tool = schema.String()
 	}
 	workingLease := WorkingLeaseFromContext(ctx)
 	docEstimate := int64(len(body)) + int64(len(tool)) + 512
@@ -489,14 +497,18 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			!(start >= 0 && start < end && end <= 36000 && fps >= 0.01 && fps <= 60 && math.Ceil((end-start)*fps-1e-9) <= 12) {
 			return nil, NewPostUploadStatusError(http.StatusBadGateway)
 		}
-		remainingBudget := DefaultMaxTurnFrameBytes - frameBytes
+		wantAudio := args.Get("include_audio")
+		if wantAudio.Exists() && (!withAudio || !wantAudio.IsBool()) {
+			return nil, NewPostUploadStatusError(http.StatusBadGateway)
+		}
+		remainingBudget := DefaultMaxTurnFrameBytes - frameBytes - audioBytes
 		if remainingBudget <= 0 {
 			return nil, NewFrameBudgetExceededError()
 		}
 		// Audio is best effort: windows over the audio limit, or an exhausted
 		// audio budget, still return frames.
-		remainingAudio := DefaultMaxTurnAudioBytes - audioBytes
-		readAudio := withAudio && audioWindowOK(start, end) && remainingAudio > 0
+		remainingAudio := min(DefaultMaxTurnAudioBytes-audioBytes, remainingBudget)
+		readAudio := withAudio && wantAudio.Bool() && audioWindowOK(start, end) && remainingAudio > 0
 		viewCtx := WithAudio(WithFrameByteBudget(ctx, remainingBudget), readAudio)
 		if readAudio {
 			viewCtx = context.WithValue(viewCtx, audioBudgetKey{}, remainingAudio)
@@ -517,6 +529,9 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		var clip string
 		var clipSeconds float64
 		if last := len(media) - 1; last >= 0 && strings.HasPrefix(media[last], audioURLPrefix) {
+			if !readAudio {
+				return nil, NewPostUploadStatusError(http.StatusBadGateway)
+			}
 			clip, images = media[last], media[:last:last]
 			var errClip error
 			clipSeconds, errClip = checkedWAVDuration(clip[len(audioURLPrefix):], audioBudget(viewCtx), end-start)
@@ -533,7 +548,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		for _, img := range images {
 			frameBytes += len(img)
 			batchMediaBytes += int64(len(img))
-			if frameBytes > DefaultMaxTurnFrameBytes {
+			if frameBytes+audioBytes > DefaultMaxTurnFrameBytes {
 				return nil, NewFrameBudgetExceededError()
 			}
 			parts = append(parts, map[string]string{"type": "input_image", "image_url": img})
@@ -558,7 +573,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		case readAudio:
 			callOutputMsg += " No usable audio was found in this window (missing or silent). Do not guess any speech."
 		case withAudio:
-			callOutputMsg += " Audio was not read for this window. Request a window of at most 30 seconds to hear it, and do not guess any speech."
+			callOutputMsg += " Audio was not read for this window. If sound is needed, use include_audio=true with a window of at most 30 seconds. Do not guess speech."
 		}
 		if len(images) == 0 {
 			callOutputMsg = fmt.Sprintf("0 frames returned for [%g, %g) seconds at %g fps (end of video reached). %d further reads available.", start, end, fps, MaxInferenceTurns-2-round)

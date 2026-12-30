@@ -895,6 +895,8 @@ export default {
         codexImageToolBadgeEnabled: 'Hosted 桥接已开启',
         codexImageToolBadgeDisabled: '不注入 Hosted 工具',
         codexImageToolBadgeBlock: '客户端图片工具已移除',
+        codexVideoReadAudio: '按需读取视频原声',
+        codexVideoReadAudioDesc: '仅在视频桥接生效时可用。模型可同时读取画面和原声，每段最长 30 秒，可能增加用量。画面审核不覆盖音频。',
         codexVideoReadBridge: 'Codex 视频读取桥接（video_read）',
         codexVideoReadBridgeDesc:
           '控制直连 OpenAI OAuth 账号的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接。账号级设置优先于渠道和全局配置。',

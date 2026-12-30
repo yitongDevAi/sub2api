@@ -63,6 +63,8 @@ func audioMCPResultTransport(t *testing.T, result string) *fakeTransport {
 	}}
 }
 
+var audioCallBody = strings.Replace(callBody, `\"fps\":2`, `\"fps\":2,\"include_audio\":true`, 1)
+
 func TestAudioOptInRemoteReplay(t *testing.T) {
 	wav := base64.StdEncoding.EncodeToString(pcmTestClip(12000))
 	for _, enabled := range []bool{false, true} {
@@ -81,6 +83,10 @@ func TestAudioOptInRemoteReplay(t *testing.T) {
 				}
 				return nil
 			})
+			call := callBody
+			if enabled {
+				call = audioCallBody
+			}
 			turns := 0
 			out, err := runVideoFixture(ctx, []byte(requestBody), newRemote(tr), func(body []byte) ([]byte, error) {
 				turns++
@@ -89,7 +95,7 @@ func TestAudioOptInRemoteReplay(t *testing.T) {
 					t.Fatal("wrong reader description")
 				}
 				if turns == 1 {
-					return []byte(callBody), nil
+					return []byte(call), nil
 				}
 				if moderated != turns-1 {
 					t.Fatal("media sent before moderation")
@@ -110,7 +116,7 @@ func TestAudioOptInRemoteReplay(t *testing.T) {
 					}
 				}
 				if turns == 2 {
-					next := strings.NewReplacer("call_1", "call_2", `"start\":0`, `"start\":6`, `"end\":6`, `"end\":12`).Replace(callBody)
+					next := strings.NewReplacer("call_1", "call_2", `"start\":0`, `"start\":6`, `"end\":6`, `"end\":12`).Replace(call)
 					return []byte(next), nil
 				}
 				return []byte(answerBody), nil
@@ -267,7 +273,7 @@ func TestAudioReplayIntegrity(t *testing.T) {
 			_, err := Run(ctx, []byte(requestBody), newRemote(tr), func(p []byte, turn *Turn) ([]byte, error) {
 				n++
 				if n == 1 {
-					return []byte(callBody), turn.Prepare(ctx, p)
+					return []byte(audioCallBody), turn.Prepare(ctx, p)
 				}
 				doc := ojson.NewDoc(p)
 				if err := doc.Set("input.3."+field, "changed"); err != nil {
@@ -300,14 +306,14 @@ func (v *audioViewer) View(ctx context.Context, _ string, _, _, _ float64) ([]st
 }
 
 func TestAudioDegradesToFramesAndTellsModel(t *testing.T) {
-	longCall := strings.Replace(callBody, `\"end\":6,\"fps\":2`, `\"end\":60,\"fps\":0.1`, 1)
+	longCall := strings.Replace(audioCallBody, `\"end\":6,\"fps\":2`, `\"end\":60,\"fps\":0.1`, 1)
 	for _, tc := range []struct {
 		name, call, note string
 		refuse           bool
 		asked            string
 	}{
-		{"tool refuses audio", callBody, "No usable audio was found", true, "[true false]"},
-		{"no audio returned", callBody, "No usable audio was found", false, "[true]"},
+		{"tool refuses audio", audioCallBody, "No usable audio was found", true, "[true false]"},
+		{"no audio returned", audioCallBody, "No usable audio was found", false, "[true]"},
 		{"window too long", longCall, "Audio was not read for this window", false, "[false]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -332,6 +338,60 @@ func TestAudioDegradesToFramesAndTellsModel(t *testing.T) {
 			}
 			if got := ojson.GetBytes(out, "output.0.modalities").Raw; got != `["frames"]` {
 				t.Fatalf("modalities = %s", got)
+			}
+		})
+	}
+}
+
+func TestAudioWindowSelection(t *testing.T) {
+	ctx := WithAudio(WithFile(t.Context(), "file-control", []byte("control")), true)
+	wav := base64.StdEncoding.EncodeToString(pcmTestClip(2400))
+	tr := audioMCPTransport(t, imageBlocks(1)+","+testAudioBlock("audio/wav", wav))
+	turns := 0
+	out, err := runVideoFixture(ctx, []byte(requestBody), newRemote(tr), func(body []byte) ([]byte, error) {
+		turns++
+		schema := ojson.GetBytes(body, "tools.0.parameters")
+		if schema.Get("properties.include_audio.type").String() != "boolean" || schema.Get("required.3").String() != "include_audio" {
+			t.Fatal("missing per-window audio selection")
+		}
+		switch turns {
+		case 1:
+			return []byte(strings.Replace(audioCallBody, "true", "false", 1)), nil
+		case 2:
+			if bytes.Contains(body, []byte(audioURLPrefix)) {
+				t.Fatal("unexpected audio from a visual-only window")
+			}
+			return []byte(strings.NewReplacer("call_1", "call_2", `"start\":0`, `"start\":6`, `"end\":6`, `"end\":12`).Replace(audioCallBody)), nil
+		default:
+			if bytes.Count(body, []byte(audioURLPrefix)) != 1 {
+				t.Fatal("expected exactly one audio replay")
+			}
+			return []byte(answerBody), nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turns != 3 || ojson.GetBytes(out, "output.0.audio").Exists() || ojson.GetBytes(out, "output.1.audio.start_seconds").Float() != 6 {
+		t.Fatal("audio timestamps do not match the selected window")
+	}
+}
+
+func TestAudioSelectionRespectsAccountPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		call    string
+	}{
+		{"disabled", false, audioCallBody},
+		{"invalid", true, strings.Replace(audioCallBody, "true", "1", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viewer := &audioViewer{}
+			ctx := WithAudio(WithFile(t.Context(), "file-control", []byte("control")), tc.enabled)
+			_, err := runVideoFixture(ctx, []byte(requestBody), viewer, func([]byte) ([]byte, error) { return []byte(tc.call), nil })
+			if err == nil || len(viewer.asked) != 0 {
+				t.Fatal("invalid audio selection reached media reader")
 			}
 		})
 	}
