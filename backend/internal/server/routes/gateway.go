@@ -949,6 +949,9 @@ func isCompositePoolResponsesVideoRead(c *gin.Context, decision service.Composit
 	if path != "/v1/responses" && path != "/responses" && path != "/backend-api/codex/responses" {
 		return false
 	}
+	if openaivideo.HasInlineVideo(body) {
+		return true
+	}
 	if !openaivideo.MayContainVideoReference(body) {
 		return false
 	}

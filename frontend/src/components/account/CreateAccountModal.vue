@@ -3821,6 +3821,21 @@
             />
           </div>
         </div>
+        <label
+          v-if="form.type === 'oauth' && codexVideoReadBridgeMode !== 'disabled'"
+          class="flex cursor-pointer items-start gap-2 px-3 py-3"
+        >
+          <input
+            v-model="codexVideoReadAudio"
+            data-testid="codex-video-read-audio"
+            type="checkbox"
+            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-indigo-600"
+          />
+          <span>
+            <span class="block text-sm font-medium text-gray-800 dark:text-gray-100">{{ t('admin.accounts.openai.codexVideoReadAudio') }}</span>
+            <span class="block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.codexVideoReadAudioDesc') }}</span>
+          </span>
+        </label>
       </div>
 
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
@@ -5111,6 +5126,7 @@ const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
 type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
+const codexVideoReadAudio = ref(false)
 const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
 const codexVideoReadBridgeModeOptions = computed(() => {
   if (form.type === 'apikey') {
@@ -5639,6 +5655,7 @@ watch(
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
+      codexVideoReadAudio.value = false
       codexVideoReadBridgeMode.value = 'inherit'
     }
     if (newPlatform !== 'anthropic') {
@@ -5672,8 +5689,10 @@ watch(
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
+      codexVideoReadAudio.value = false
       codexVideoReadBridgeMode.value = category === 'apikey' ? 'disabled' : 'inherit'
     } else if (platform === 'openai' && category === 'oauth-based') {
+      codexVideoReadAudio.value = false
       codexVideoReadBridgeMode.value = 'inherit'
     }
     if (platform !== 'openai' || category !== 'apikey') {
@@ -6119,6 +6138,7 @@ const resetForm = () => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  codexVideoReadAudio.value = false
   codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
@@ -6238,6 +6258,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     delete extra.codex_request_compression
   }
   delete extra.codex_video_read_bridge_enabled
+  if (form.type === 'oauth' && codexVideoReadBridgeMode.value !== 'disabled' && codexVideoReadAudio.value) {
+    extra.codex_video_read_audio = true
+  } else {
+    delete extra.codex_video_read_audio
+  }
   if (form.type === 'oauth') {
     if (codexVideoReadBridgeMode.value === 'enabled') {
       extra.codex_video_read_bridge = true

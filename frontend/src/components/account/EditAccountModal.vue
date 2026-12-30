@@ -2233,6 +2233,21 @@
               </button>
             </div>
           </div>
+          <label
+            v-if="account?.type === 'oauth' && codexVideoReadBridgeMode !== 'disabled'"
+            class="flex cursor-pointer items-start gap-2 px-3 py-3"
+          >
+            <input
+              v-model="codexVideoReadAudio"
+              data-testid="codex-video-read-audio"
+              type="checkbox"
+              class="mt-0.5 h-4 w-4 rounded border-gray-300 text-indigo-600"
+            />
+            <span>
+              <span class="block text-sm font-medium text-gray-800 dark:text-gray-100">{{ t('admin.accounts.openai.codexVideoReadAudio') }}</span>
+              <span class="block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.codexVideoReadAudioDesc') }}</span>
+            </span>
+          </label>
         </div>
       </div>
 
@@ -4449,6 +4464,7 @@ const codexFingerprintMode = ref<CodexFingerprintMode>('off')
 type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
+const codexVideoReadAudio = ref(false)
 const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
@@ -5042,6 +5058,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
+  codexVideoReadAudio.value = false
   codexVideoReadBridgeMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
@@ -5086,6 +5103,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
         extra !== undefined &&
         Object.prototype.hasOwnProperty.call(extra, 'codex_video_read_bridge') &&
         extra.codex_video_read_bridge === null
+      codexVideoReadAudio.value = newAccount.type === 'oauth' && extra?.codex_video_read_audio === true
       const codexVideoReadBridgeValue =
         typeof extra?.codex_video_read_bridge === 'boolean'
           ? extra.codex_video_read_bridge
@@ -6793,6 +6811,11 @@ const handleSubmit = async () => {
 
       if ((props.account.type === 'oauth' || props.account.type === 'apikey') && !isSparkShadow.value) {
         delete newExtra.codex_video_read_bridge_enabled
+        if (props.account.type === 'oauth' && codexVideoReadBridgeMode.value !== 'disabled' && codexVideoReadAudio.value) {
+          newExtra.codex_video_read_audio = true
+        } else if ('codex_video_read_audio' in newExtra) {
+          newExtra.codex_video_read_audio = false
+        }
         if (newExtra.openai && typeof newExtra.openai === 'object' && !Array.isArray(newExtra.openai)) {
           const openaiExtra = { ...(newExtra.openai as Record<string, unknown>) }
           delete openaiExtra.codex_video_read_bridge
