@@ -2436,3 +2436,32 @@ func TestGatewayInlineBase64VideoRejectionsAndDisabledBridge(t *testing.T) {
 	postVideoResponses(off, "sk-video-alice", inlineVideoRequest("data:video/mp4;base64,"+encoded))
 	require.Zero(t, off.openAIGateway.VideoStore().Files())
 }
+
+func TestChatVideoReadOAuth(t *testing.T) {
+	account := newOAuthVideoTestAccount(101, 1, nil)
+	account.Extra = map[string]any{service.CodexVideoReadBridgeExtraKey: true, service.CodexVideoReadAudioExtraKey: true}
+	h := newVideoRouteHarness(t, false, service.PlatformOpenAI, []service.Account{account})
+	data := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(routeTestMP4Bytes())
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer sk-video-alice")
+		w := httptest.NewRecorder()
+		h.router.ServeHTTP(w, req)
+		require.Zero(t, h.openAIGateway.VideoStore().Files())
+		require.Zero(t, h.openAIGateway.VideoStore().WorkingUsed())
+		return w
+	}
+	body := `{"model":"gpt-5.4","stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"Describe this video"},{"type":"video_url","video_url":{"url":"` + data + `"}}]}]}`
+	for _, bad := range []string{strings.Replace(body, "false", "true", 1), strings.Replace(body, data, "https://example.com/demo.mp4", 1), strings.Replace(body, data, "data:video/mp4;base64,invalid", 1)} {
+		require.Equal(t, 400, post(bad).Code)
+	}
+	require.Empty(t, h.upstream.snapshot())
+	w := post(body)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	res := gjson.Parse(w.Body.String())
+	require.Equal(t, "chat.completion", res.Get("object").String())
+	require.Contains(t, res.Get("choices.0.message.content").String(), "Video verified on account 101")
+	require.EqualValues(t, 130, res.Get("usage.prompt_tokens").Int())
+	require.NotContains(t, w.Body.String(), "base64")
+}

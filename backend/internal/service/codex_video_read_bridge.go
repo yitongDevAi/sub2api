@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
@@ -1359,7 +1361,15 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		// Ensure Content-Type is explicitly application/json after copying filtered
 		// upstream headers (which may carry text/event-stream from Codex SSE).
 		c.Writer.Header().Set("Content-Type", "application/json")
-		c.Data(http.StatusOK, "application/json", finalPayload)
+		if openaivideo.IsChat(ctx) {
+			var response apicompat.ResponsesResponse
+			if err := json.Unmarshal(finalPayload, &response); err != nil {
+				return partialResultOrNil(false), s.writeOpenAIVideoPostUploadFailure(c, err)
+			}
+			c.JSON(http.StatusOK, apicompat.ResponsesToChatCompletions(&response, clientModel))
+		} else {
+			c.Data(http.StatusOK, "application/json", finalPayload)
+		}
 	}
 
 	return buildForwardResult(usageValue, strings.TrimSpace(extractOpenAIResponseIDFromJSONBytes(finalPayload)), false), nil

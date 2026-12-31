@@ -450,6 +450,7 @@ type ResponsesContentPart struct {
 	Text                  string                `json:"text,omitempty"`
 	Refusal               string                `json:"refusal,omitempty"`   // type=refusal
 	ImageURL              string                `json:"image_url,omitempty"` // data URI for input_image
+	AudioURL              string                `json:"audio_url,omitempty"`
 	Annotations           []ResponsesAnnotation `json:"annotations,omitempty"`
 
 	// input_file fields.
@@ -880,6 +881,7 @@ type ChatContentPart struct {
 	ImageURL              *ChatImageURL   `json:"image_url,omitempty"`
 	File                  *ChatFile       `json:"file,omitempty"`
 	InputAudio            json.RawMessage `json:"input_audio,omitempty"`
+	AudioURL              json.RawMessage `json:"audio_url,omitempty"`
 }
 
 // ChatImageURL contains the URL for an image content part.

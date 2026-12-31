@@ -396,3 +396,88 @@ func TestAudioSelectionRespectsAccountPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoReadJoinedAudioTimeline(t *testing.T) {
+	first := pcmTestClip(240000)
+	clear(first[44:])
+	second := pcmTestClip(240000)
+	last := pcmTestClip(120000)
+	block := func(b []byte) string { return testAudioBlock("audio/wav", base64.StdEncoding.EncodeToString(b)) }
+	content := ojson.Parse("[" + block(first) + "," + block(second) + "," + block(last) + "]")
+	store := NewStore()
+	lease := store.NewWorkingLease()
+	defer lease.ReleaseAll()
+	if _, err := audioBlock(content, maxAudioClipBytes, 24, lease); !errors.Is(err, errAudioInvalid) {
+		t.Fatalf("window overflow: %v", err)
+	}
+	if _, err := audioBlock(content, 1024, 25, lease); !errors.Is(err, errAudioBudget) {
+		t.Fatalf("audio budget: %v", err)
+	}
+	if store.WorkingUsed() != 0 {
+		t.Fatal("failed joins must release reservations")
+	}
+	url, err := audioBlock(content, maxAudioClipBytes, 25, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.WorkingUsed() != int64(len(url)) {
+		t.Fatal("expected one retained WAV")
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(url, audioURLPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Join([][]byte{first[44:], second[44:], last[44:]}, nil)
+	if !bytes.Equal(b[44:], want) || int(binary.LittleEndian.Uint32(b[4:])) != len(b)-8 || int(binary.LittleEndian.Uint32(b[40:])) != len(want) {
+		t.Fatal("invalid PCM timeline or WAV lengths")
+	}
+}
+
+func TestVideoReadChunkValidation(t *testing.T) {
+	wav := pcmTestClip(240000)
+	invalid := bytes.Clone(wav)
+	invalid[24] = 0
+	silent := bytes.Clone(wav)
+	clear(silent[44:])
+	block := func(b []byte) string { return testAudioBlock("audio/wav", base64.StdEncoding.EncodeToString(b)) }
+	for _, tc := range []struct {
+		name          string
+		first, second []byte
+		want          error
+	}{
+		{"bad rate", wav, invalid, errAudioInvalid},
+		{"short middle", pcmTestClip(20000), wav, errAudioInvalid},
+		{"truncated", wav, wav[:len(wav)-2], errAudioInvalid},
+		{"silent", silent, silent, ErrAudioSilent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewStore()
+			lease := store.NewWorkingLease()
+			defer lease.ReleaseAll()
+			content := ojson.Parse("[" + block(tc.first) + "," + block(tc.second) + "]")
+			if _, err := audioBlock(content, maxAudioClipBytes, 30, lease); !errors.Is(err, tc.want) || store.WorkingUsed() != 0 {
+				t.Fatalf("err=%v usage=%d", err, store.WorkingUsed())
+			}
+		})
+	}
+}
+
+func TestVideoMovieDuration(t *testing.T) {
+	for _, version := range []byte{0, 1} {
+		mvhd := make([]byte, 32)
+		mvhd[0] = version
+		if version == 0 {
+			binary.BigEndian.PutUint32(mvhd[12:], 1000)
+			binary.BigEndian.PutUint32(mvhd[16:], 25500)
+		} else {
+			binary.BigEndian.PutUint32(mvhd[20:], 1000)
+			binary.BigEndian.PutUint64(mvhd[24:], 25500)
+		}
+		if got := movieDuration(mp4TestBox("moov", mp4TestBox("mvhd", mvhd))); got != 25.5 {
+			t.Fatal(got)
+		}
+		if got := movieDuration(mp4TestBox("moov", mp4TestBox("mvhd", mvhd[:18]))); got != 0 {
+			t.Fatal(got)
+		}
+	}
+}

@@ -71,16 +71,16 @@ func audioWindowOK(start, end float64) bool {
 	return checkAudioWindow(start, end) == nil
 }
 
-// audioBlock extracts exactly one MCP AudioContent block. An additional
-// independent clip has no unambiguous timestamp, so don't silently discard it.
+// video_view splits long windows into consecutive ten-second PCM clips.
+// Keep a single timeline for the model, including silence before speech.
 func audioBlock(content ojson.Result, limit int, window float64, lease *WorkingLease) (string, error) {
-	var data string
+	var chunks []string
 	for _, block := range content.Array() {
 		if block.Get("type").String() != "audio" {
 			continue
 		}
 		raw := block.Get("data")
-		if data != "" || raw.Type != ojson.String || raw.Str == "" {
+		if len(chunks) >= maxAudioWindowSeconds/10 || raw.Type != ojson.String || raw.Str == "" {
 			return "", errAudioInvalid
 		}
 		switch strings.ToLower(block.Get("mimeType").String()) {
@@ -88,11 +88,15 @@ func audioBlock(content ojson.Result, limit int, window float64, lease *WorkingL
 		default:
 			return "", errAudioInvalid
 		}
-		data = raw.Str
+		chunks = append(chunks, raw.Str)
 	}
-	if data == "" {
+	if len(chunks) == 0 {
 		return "", ErrAudioUnavailable
 	}
+	if len(chunks) > 1 {
+		return joinAudioChunks(chunks, limit, window, lease)
+	}
+	data := chunks[0]
 	if _, err := checkedWAVDuration(data, limit, window); err != nil {
 		return "", err
 	}
@@ -203,4 +207,78 @@ func checkedWAVDuration(data string, limit int, window float64) (float64, error)
 		return 0, errAudioInvalid
 	}
 	return seconds, nil
+}
+
+// joinAudioChunks accepts the hosted tool's canonical 44-byte WAV headers only.
+// Only the final chunk may be short. Reject ambiguous independent clips,
+// mismatched sample formats, and data outside the requested time window.
+func joinAudioChunks(chunks []string, limit int, window float64, lease *WorkingLease) (string, error) {
+	const headerSize = 44
+	const chunkBytes = 10 * 24000 * 2
+	var header [headerSize]byte
+	var readers []io.Reader
+	total := 0
+	le := binary.LittleEndian
+	for i, chunk := range chunks {
+		if len(chunk) > base64.StdEncoding.EncodedLen(headerSize+chunkBytes) || !validStdBase64(chunk) {
+			return "", errAudioInvalid
+		}
+		size := base64.StdEncoding.DecodedLen(len(chunk)) - (len(chunk) - len(strings.TrimRight(chunk, "="))) - headerSize
+		if size <= 0 || size%2 != 0 || size > chunkBytes || (i < len(chunks)-1 && size != chunkBytes) {
+			return "", errAudioInvalid
+		}
+		r := base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(chunk))
+		var h [headerSize]byte
+		if _, err := io.ReadFull(r, h[:]); err != nil || string(h[:4]) != "RIFF" || string(h[8:16]) != "WAVEfmt " ||
+			le.Uint32(h[16:]) != 16 || le.Uint16(h[20:]) != 1 || le.Uint16(h[22:]) != 1 ||
+			le.Uint32(h[24:]) != 24000 || le.Uint32(h[28:]) != 48000 || le.Uint16(h[32:]) != 2 ||
+			le.Uint16(h[34:]) != 16 || string(h[36:40]) != "data" {
+			return "", errAudioInvalid
+		}
+		riff, data := le.Uint32(h[4:]), le.Uint32(h[40:])
+		streamed := riff == math.MaxUint32 && data == math.MaxUint32
+		if !streamed && (int(riff) != size+36 || int(data) != size) {
+			return "", errAudioInvalid
+		}
+		if i == 0 {
+			header = h
+		}
+		total += size
+		readers = append(readers, r)
+	}
+	n := len(audioURLPrefix) + base64.StdEncoding.EncodedLen(headerSize+total)
+	if n > min(limit, maxAudioClipBytes) {
+		return "", errAudioBudget
+	}
+	if float64(total)/48000 > window+0.05 {
+		return "", errAudioInvalid
+	}
+	if err := lease.AddFrameBytes(int64(n)); err != nil {
+		return "", err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			lease.ReleaseFrameBytes(int64(n))
+		}
+	}()
+	le.PutUint32(header[4:], uint32(total+36))
+	le.PutUint32(header[40:], uint32(total))
+	var out strings.Builder
+	out.Grow(n)
+	_, _ = out.WriteString(audioURLPrefix)
+	enc := base64.NewEncoder(base64.StdEncoding, &out)
+	if _, err := enc.Write(header[:]); err != nil {
+		return "", err
+	}
+	copied, err := io.Copy(enc, io.MultiReader(readers...))
+	if err != nil || copied != int64(total) || enc.Close() != nil {
+		return "", errAudioInvalid
+	}
+	url := out.String()
+	if _, err := checkedWAVDuration(url[len(audioURLPrefix):], limit, window); err != nil {
+		return "", err
+	}
+	ok = true
+	return url, nil
 }

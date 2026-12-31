@@ -62,7 +62,13 @@ func applyCodexRequestCompression(req *http.Request, account *Account) error {
 	if err != nil {
 		return fmt.Errorf("read codex request body for compression: %w", err)
 	}
-	body, err := io.ReadAll(bodyReader)
+	// Avoid repeated buffer growth for large, already-buffered JSON requests.
+	var buf bytes.Buffer
+	if req.ContentLength > 0 && req.ContentLength <= 16<<20 {
+		buf.Grow(int(req.ContentLength) + bytes.MinRead)
+	}
+	_, err = buf.ReadFrom(bodyReader)
+	body := buf.Bytes()
 	_ = bodyReader.Close()
 	if err != nil {
 		return fmt.Errorf("read codex request body for compression: %w", err)

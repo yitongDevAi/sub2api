@@ -102,7 +102,7 @@ func (h *OpenAIGatewayHandler) stageInlineResponsesVideo(
 	body []byte,
 	compact bool,
 ) (staged []byte, release func(), handled bool) {
-	if h == nil || h.gatewayService == nil || compact || !isBareOpenAIResponsesPath(c) || !openaivideo.HasInlineVideo(body) {
+	if h == nil || h.gatewayService == nil || compact || (!isBareOpenAIResponsesPath(c) && !openaivideo.IsChat(c.Request.Context())) || !openaivideo.HasInlineVideo(body) {
 		return nil, nil, false
 	}
 	if !h.gatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(c.Request.Context(), apiKey) {
@@ -146,7 +146,7 @@ func (h *OpenAIGatewayHandler) prepareResponsesVideoRead(
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read is not supported on compaction requests")
 		return true, nil, true
 	}
-	if !isBareOpenAIResponsesPath(c) {
+	if !isBareOpenAIResponsesPath(c) && !openaivideo.IsChat(c.Request.Context()) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read is only supported on the root /v1/responses endpoint")
 		return true, nil, true
 	}
