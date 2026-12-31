@@ -43,7 +43,7 @@ func ChatVideo(body []byte) ([]byte, bool, error) {
 	if !found {
 		return body, false, nil
 	}
-	invalid := errors.New("Chat video requires one inline data:video/mp4;base64 video_url with user text, no streaming or other tools")
+	invalid := errors.New("chat video requires one inline data:video/mp4;base64 video_url with user text, no streaming or other tools")
 	if !msgs.IsArray() || len(msgs.Array()) != 1 || gjson.GetBytes(body, "stream").Bool() || gjson.GetBytes(body, "input").Exists() {
 		return nil, true, invalid
 	}

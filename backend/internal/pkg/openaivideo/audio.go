@@ -236,7 +236,8 @@ func joinAudioChunks(chunks []string, limit int, window float64, lease *WorkingL
 			return "", errAudioInvalid
 		}
 		riff, data := le.Uint32(h[4:]), le.Uint32(h[40:])
-		if !(riff == math.MaxUint32 && data == math.MaxUint32) && (int(riff) != size+36 || int(data) != size) {
+		streamed := riff == math.MaxUint32 && data == math.MaxUint32
+		if !streamed && (int(riff) != size+36 || int(data) != size) {
 			return "", errAudioInvalid
 		}
 		if i == 0 {
@@ -265,7 +266,7 @@ func joinAudioChunks(chunks []string, limit int, window float64, lease *WorkingL
 	le.PutUint32(header[40:], uint32(total))
 	var out strings.Builder
 	out.Grow(n)
-	out.WriteString(audioURLPrefix)
+	_, _ = out.WriteString(audioURLPrefix)
 	enc := base64.NewEncoder(base64.StdEncoding, &out)
 	if _, err := enc.Write(header[:]); err != nil {
 		return "", err
