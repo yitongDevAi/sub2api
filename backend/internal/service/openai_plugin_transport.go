@@ -1,6 +1,12 @@
 package service
 
-import "net/http"
+import (
+	"log/slog"
+	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
+	"time"
+)
 
 func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 	s.pluginManager = manager
@@ -17,10 +23,28 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 	}
 	// Compress only what goes over the wire, after every step that reads or
 	// rewrites the body (including plugins) has run.
+	size := request.ContentLength
+	started := time.Now()
 	if err := applyCodexRequestCompression(request, account); err != nil {
 		return nil, err
 	}
-	return s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
+	if size < 128<<10 || !isCodexResponsesUpstreamRequest(request) {
+		return s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
+	}
+	// Capture transport stages, not headers or prompt data. First text is
+	// measured separately by the stream handler, after HTTP headers arrive.
+	var written atomic.Int64
+	written.Store(-1)
+	send := time.Now()
+	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			written.Store(time.Since(send).Milliseconds())
+		}
+	}}
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+	resp, err := s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
+	slog.DebugContext(request.Context(), "codex responses transport", "account_id", account.ID, "original_bytes", size, "wire_body_bytes", request.ContentLength, "prepare_ms", send.Sub(started).Milliseconds(), "write_complete_ms", written.Load(), "headers_or_error_ms", time.Since(send).Milliseconds(), "failed", err != nil)
+	return resp, err
 }
 
 // doOpenAIAccountTestUpstream 让 OpenAI OAuth 账号测试与真实转发使用同一插件路径。

@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -130,6 +131,38 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 
+	capability := service.OpenAIEndpointCapabilityChatCompletions
+	if requestPlatform == service.PlatformOpenAI {
+		videoBody, video, parseErr := openaivideo.ChatVideo(body)
+		if parseErr != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", parseErr.Error())
+			return
+		}
+		if video {
+			c.Request = c.Request.WithContext(openaivideo.WithChat(c.Request.Context()))
+			staged, release, handled := h.stageInlineResponsesVideo(c, apiKey, subject, videoBody, false)
+			if handled {
+				return
+			}
+			if release == nil {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Chat video requires an enabled Codex video reader")
+				return
+			}
+			defer release()
+			matched, releaseVideo, handled := h.prepareResponsesVideoRead(c, reqLog, apiKey, subject, staged, reqModel, false, false, requestPlatform)
+			if handled {
+				return
+			}
+			if !matched {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "unsupported Chat video request")
+				return
+			}
+			defer releaseVideo()
+			body = staged
+			capability = service.OpenAIEndpointCapabilityCodexVideoRead
+		}
+	}
+	videoRead := capability == service.OpenAIEndpointCapabilityCodexVideoRead
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
 
@@ -152,7 +185,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
+	estimate := tokenInflightEstimate(reqModel, body)
+	if videoRead {
+		estimate = videoReadInflightEstimate(reqModel, body)
+	}
+	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimate)
 	if err != nil {
 		reqLog.Info("openai_chat_completions.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -199,7 +236,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardModel,
 			failedAccountIDs,
 			service.OpenAIUpstreamTransportAny,
-			service.OpenAIEndpointCapabilityChatCompletions,
+			capability,
 			false,
 			false,
 			true,
@@ -246,6 +283,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if videoRead && (!account.IsOpenAIOAuth() || !h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
+			failedAccountIDs[account.ID] = struct{}{}
+			releaseCompositePoolSelection(selection)
+			continue
+		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}
@@ -343,6 +385,15 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				forwardCtx = attemptPolicy.AttemptCtx
 			}
 			forwardCtx = compositePoolReasoningEffortContext(forwardCtx, c, apiKey, account, body, false)
+			if videoRead {
+				lease, err := h.gatewayService.VideoStore().AcquireWorkingLease()
+				if err != nil {
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", err.Error(), streamStarted)
+					return nil, err
+				}
+				defer lease.ReleaseAll()
+				return h.gatewayService.Forward(openaivideo.WithWorkingLease(forwardCtx, lease), c, account, forwardBody)
+			}
 			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, promptCacheKey, "")
 		}()
 		var cyberBlockBodyChat []byte

@@ -1354,3 +1354,46 @@ func ValidateMP4(data []byte) error {
 	}
 	return nil
 }
+
+// movieDuration is a hint, not an admission check. Fragmented files may omit
+// the movie duration or use an unknown duration sentinel.
+func movieDuration(data []byte) float64 {
+	var seconds float64
+	err := childBoxes(data, func(box mp4Box) error {
+		if box.typ != "moov" {
+			return nil
+		}
+		return childBoxes(box.body, func(child mp4Box) error {
+			b := child.body
+			if child.typ != "mvhd" || len(b) < 20 {
+				return nil
+			}
+			var scale uint32
+			var ticks uint64
+			switch b[0] {
+			case 0:
+				scale = binary.BigEndian.Uint32(b[12:16])
+				ticks = uint64(binary.BigEndian.Uint32(b[16:20]))
+				if ticks == 0xffffffff {
+					return nil
+				}
+			case 1:
+				if len(b) < 32 {
+					return nil
+				}
+				scale = binary.BigEndian.Uint32(b[20:24])
+				ticks = binary.BigEndian.Uint64(b[24:32])
+			default:
+				return nil
+			}
+			if scale > 0 && ticks > 0 && ticks <= 36000*uint64(scale) {
+				seconds = float64(ticks) / float64(scale)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return 0
+	}
+	return seconds
+}

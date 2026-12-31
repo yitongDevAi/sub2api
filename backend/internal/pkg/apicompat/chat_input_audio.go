@@ -76,17 +76,17 @@ func chatContentAudioStatus(raw json.RawMessage) (bool, bool) {
 	hasAudio, duplicate := false, false
 	for _, part := range parts {
 		fields := chatJSONFields(part)
-		duplicate = duplicate || chatDuplicateFields(fields, "type", "text", "image_url", "file", "input_audio", "prompt_cache_breakpoint")
+		duplicate = duplicate || chatDuplicateFields(fields, "type", "text", "image_url", "file", "audio_url", "input_audio", "prompt_cache_breakpoint")
 		for _, field := range fields {
 			switch {
 			case strings.EqualFold(field.name, "type"):
 				var partType string
-				if json.Unmarshal(field.value, &partType) == nil && partType == "input_audio" {
+				if json.Unmarshal(field.value, &partType) == nil && (partType == "input_audio" || partType == "audio_url") {
 					hasAudio = true
 				}
 			case strings.EqualFold(field.name, "input_audio"):
 				duplicate = duplicate || chatDuplicateFields(chatJSONFields(field.value), "data", "format")
-			case strings.EqualFold(field.name, "image_url"):
+			case strings.EqualFold(field.name, "image_url"), strings.EqualFold(field.name, "audio_url"):
 				duplicate = duplicate || chatDuplicateFields(chatJSONFields(field.value), "url", "detail")
 			case strings.EqualFold(field.name, "file"):
 				duplicate = duplicate || chatDuplicateFields(chatJSONFields(field.value), "file_data", "file_id", "filename")
@@ -131,4 +131,17 @@ func (request *ChatCompletionsRequest) UnmarshalJSON(data []byte) error {
 	}
 	request.ambiguousInputAudio = chatRequestHasAmbiguousAudio(data)
 	return nil
+}
+
+// Reject mislabeled bytes before they reach a billable inference request.
+// The upstream decoder remains responsible for full codec validation.
+func codexAudioHeaderMatches(format string, data []byte) bool {
+	switch format {
+	case "wav":
+		return len(data) > 44 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE"
+	case "mp3":
+		return len(data) > 10 && (string(data[:3]) == "ID3" || (data[0] == 0xff && data[1]&0xe0 == 0xe0))
+	default:
+		return false
+	}
 }

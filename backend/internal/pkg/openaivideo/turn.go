@@ -327,7 +327,7 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 	if withAudio {
 		schema := ojson.NewDocString(readerToolDefinition)
 		if err := setAll(schema,
-			"0.description", "Inspect the attached video in seconds [start,end). Start at the requested timestamp, otherwise at 0. Choose fps for at most 12 frames per read, 4 reads total. Set include_audio=true for speech or sound questions, in windows up to 30 seconds. Set false for visual-only questions. Never infer sounds from images.",
+			"0.description", "Inspect the attached video in seconds [start,end). Start at the requested timestamp, otherwise at 0. Choose fps for at most 12 frames per read, 4 reads total. For speech or sound, set include_audio=true on the FIRST read. Use contiguous windows of up to 30 seconds, starting at 0 and ending at min(duration,30), at most 12 frames (e.g. 0.4 fps for 30s), unless a specific range was requested. Continue through the requested duration even if an earlier window is silent. Set false for visual-only questions. Never infer sounds from images.",
 			"0.parameters.properties.include_audio.type", "boolean",
 			"0.parameters.required.-1", "include_audio",
 		); err != nil {
@@ -350,13 +350,18 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 			_ = workingLease.SetDocBytes(0)
 		}()
 	}
+	attachment := "[Attached video: use video_read to inspect it before answering.]"
+	duration := movieDuration(file.data)
+	if duration > 0 && withAudio {
+		attachment = fmt.Sprintf("[Attached video: duration %.3f seconds. Use video_read to inspect it. Do not read beyond the end.]", duration)
+	}
 	doc := ojson.NewDoc(body)
 	for i, m := range doc.Get("input").Array() {
 		for j, p := range m.Get("content").Array() {
 			if p.Get("type").String() == "input_video_reference" {
 				if err := doc.Set(fmt.Sprintf("input.%d.content.%d", i, j), map[string]string{
 					"type": "input_text",
-					"text": "[Attached video: use video_read to inspect it before answering.]",
+					"text": attachment,
 				}); err != nil {
 					return nil, err
 				}
@@ -577,6 +582,13 @@ func Run(ctx context.Context, body []byte, v Viewer, infer func([]byte, *Turn) (
 		}
 		if len(images) == 0 {
 			callOutputMsg = fmt.Sprintf("0 frames returned for [%g, %g) seconds at %g fps (end of video reached). %d further reads available.", start, end, fps, MaxInferenceTurns-2-round)
+		}
+		if withAudio && duration > 0 {
+			if end >= duration-0.01 {
+				callOutputMsg += " The requested window reaches the end of the video."
+			} else {
+				callOutputMsg += fmt.Sprintf(" Video continues until %.3f seconds.", duration)
+			}
 		}
 		var replayItemsBytes int64
 		outputItems := result.Get("output").Array()

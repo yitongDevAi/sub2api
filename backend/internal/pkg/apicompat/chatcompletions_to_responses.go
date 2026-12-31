@@ -37,11 +37,13 @@ type ChatCompletionsToResponsesOptions struct {
 	// ReplayAnthropicThinking replays anthropic-claude-v1 reasoning_details as
 	// signed thinking envelopes, which only ResponsesToAnthropicRequest decodes.
 	ReplayAnthropicThinking bool
+	// CodexAudio emits native input_audio rather than Gemini file placeholders.
+	CodexAudio bool
 }
 
 // ChatCompletionsToResponsesWithOptions is ChatCompletionsToResponses with opts applied.
 func ChatCompletionsToResponsesWithOptions(req *ChatCompletionsRequest, opts ChatCompletionsToResponsesOptions) (*ResponsesRequest, error) {
-	return chatCompletionsToResponses(req, false, opts)
+	return chatCompletionsToResponses(req, opts.CodexAudio, opts)
 }
 
 var ErrUnsupportedInputAudio = errors.New("input_audio is not supported on this conversion route")
@@ -90,7 +92,7 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, op
 		audioParts := make(map[int]string)
 		responsePartIndex := 0
 		for partIndex, part := range parts {
-			if part.Type != "input_audio" {
+			if part.Type != "input_audio" && part.Type != "audio_url" {
 				responsePartIndex += len(convertChatContentPartsToResponses(parts[partIndex : partIndex+1]))
 				continue
 			}
@@ -98,19 +100,49 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, op
 				Data   string `json:"data"`
 				Format string `json:"format"`
 			}
-			if err := json.Unmarshal(part.InputAudio, &audio); err != nil {
+			if part.Type == "audio_url" && len(part.AudioURL) == 0 {
+				return nil, newInputAudioValidationError("missing audio_url")
+			}
+			if len(part.AudioURL) > 0 {
+				if !opts.CodexAudio || len(part.InputAudio) > 0 {
+					return nil, newInputAudioValidationError("unsupported or ambiguous audio_url")
+				}
+				var obj struct {
+					URL string `json:"url"`
+				}
+				if json.Unmarshal(part.AudioURL, &obj.URL) != nil && json.Unmarshal(part.AudioURL, &obj) != nil {
+					return nil, newInputAudioValidationError("invalid audio_url")
+				}
+				prefix, data, ok := strings.Cut(obj.URL, ",")
+				mime, base64OK := strings.CutSuffix(strings.ToLower(prefix), ";base64")
+				if !ok || !base64OK || !strings.HasPrefix(mime, "data:audio/") {
+					return nil, newInputAudioValidationError("audio_url requires inline base64 audio")
+				}
+				audio.Data = data
+				switch strings.TrimPrefix(mime, "data:audio/") {
+				case "wav", "x-wav", "wave":
+					audio.Format = "wav"
+				case "mpeg", "mp3":
+					audio.Format = "mp3"
+				default:
+					return nil, newInputAudioValidationError("audio_url requires WAV or MP3")
+				}
+			} else if err := json.Unmarshal(part.InputAudio, &audio); err != nil {
 				return nil, newInputAudioValidationError("invalid input_audio: expected data and format strings")
 			}
 			mimeType := map[string]string{
 				"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
 				"flac": "audio/flac", "aac": "audio/aac", "mp4": "audio/mp4", "m4a": "audio/mp4",
 			}[audio.Format]
-			if mimeType == "" {
+			if mimeType == "" || (opts.CodexAudio && audio.Format != "wav" && audio.Format != "mp3") {
 				return nil, newInputAudioValidationError("unsupported input_audio format %q", audio.Format)
 			}
 			decoded, err := base64.StdEncoding.Strict().DecodeString(audio.Data)
 			if err != nil || len(decoded) == 0 {
 				return nil, newInputAudioValidationError("invalid input_audio data: expected non-empty base64")
+			}
+			if opts.CodexAudio && !codexAudioHeaderMatches(audio.Format, decoded) {
+				return nil, newInputAudioValidationError("invalid input_audio: audio data does not match its format")
 			}
 			parts[partIndex] = ChatContentPart{
 				Type: "file", PromptCacheBreakpoint: part.PromptCacheBreakpoint,
@@ -147,6 +179,28 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, op
 		}
 	}
 
+	if opts.CodexAudio {
+		for index, urls := range inputAudio {
+			if index >= len(input) {
+				return nil, newInputAudioValidationError("invalid audio message")
+			}
+			var parts []ResponsesContentPart
+			if json.Unmarshal(input[index].Content, &parts) != nil {
+				return nil, newInputAudioValidationError("invalid audio content")
+			}
+			for pos, url := range urls {
+				if pos >= len(parts) || parts[pos].Type != "input_file" || parts[pos].FileData != url {
+					return nil, newInputAudioValidationError("audio position changed during conversion")
+				}
+				parts[pos] = ResponsesContentPart{Type: "input_audio", AudioURL: url, PromptCacheBreakpoint: parts[pos].PromptCacheBreakpoint}
+			}
+			input[index].Content, err = json.Marshal(parts)
+			if err != nil {
+				return nil, err
+			}
+		}
+		inputAudio = nil
+	}
 	inputJSON, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
@@ -265,7 +319,7 @@ func validateChatAudioParts(parts []json.RawMessage) error {
 			return err
 		}
 		switch part.Type {
-		case "input_audio":
+		case "input_audio", "audio_url":
 		case "text":
 			var rawText json.RawMessage
 			for name, value := range fields {

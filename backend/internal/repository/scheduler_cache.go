@@ -1735,6 +1735,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.CodexVideoReadBridgeExtraKey,
 		service.CodexVideoReadBridgeLegacyExtraKey,
 		service.CodexVideoReadAudioExtraKey,
+		"codex_request_compression",
 		// 生图尺寸档位在候选过滤阶段按本投影判定，裁掉后受限账号会接到不允许的档位。
 		service.AccountExtraOpenAIImageSizeTiers,
 		// ollama_cloud 空 mapping 的出站白名单必须进投影：候选过滤的
